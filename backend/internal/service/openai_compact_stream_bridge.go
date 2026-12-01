@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
@@ -141,6 +142,12 @@ func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrTyp
 	if errorType != "" {
 		errorObject["type"] = errorType
 	}
+	model := ""
+	if c.Request != nil {
+		ctx := c.Request.Context()
+		model, _ = ctx.Value(ctxkey.Model).(string)
+		model = compositeClientModel(ctx, model)
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type":            "response.failed",
 		"sequence_number": 0,
@@ -150,6 +157,7 @@ func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrTyp
 			// 严格客户端把 created_at 当必填字段，缺失会反序列化失败，
 			// 终止事件就白发了（退化成盲重连）。与 writeResponsesFailedSSE 对齐。
 			"created_at": time.Now().Unix(),
+			"model":      model,
 			"status":     "failed",
 			"output":     []any{},
 			"error":      errorObject,

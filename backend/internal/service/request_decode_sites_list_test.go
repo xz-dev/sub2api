@@ -23,6 +23,7 @@ package service
 // listed here, on a listed function without one, and on a gate that does
 // not hold.
 var requestDecodeSites = map[string]string{
+	"service/gateway_tool_rewrite_stream.go:flushToolNameCarry":                                                                         `not-request: upstream Anthropic stream event bytes flushed by the tool-name restorer (v0.2.26)`,
 	"service/openai_gateway_buffered_hosted_items.go:openAICompatEventItem":                                                             `not-request: buffered upstream Responses SSE event output item`,
 	"service/openai_gateway_chat_completions.go:parseChatRequestForBridge":                                                              `route: chat conversion only; both production callers charge via ChargeRequestConversion before parsing`,
 	"service/upstream_billing_probe.go:UpstreamBillingProbeService.PreviewGroup":                                                        `not-request: upstream billing probe response bytes`,

@@ -2,9 +2,12 @@ package service
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -25,75 +28,55 @@ func MarkOpenAINativeCompactionV2(c *gin.Context) {
 
 // NormalizeCompactionTriggerInputOrder keeps a single compaction trigger as
 // the final Responses input item, as required by the upstream v2 wire format.
-//
-// A valid body is read and rewritten as raw JSON (review rr4: decoding a
-// body of many small items into maps cost about 22 x the body): the last
-// "input" member and each item's last "type" member decide, as the standard
-// decoder would; a rewrite also keeps only the last root member of each
-// name, as re-encoding the decoded body did. Other bytes are kept as sent.
 func NormalizeCompactionTriggerInputOrder(body []byte) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
-	root := parseRawJSONView(body)
-	if !gjson.ValidBytes(body) || !root.IsObject() {
-		return normalizeCompactionTriggerInputOrderDecoded(body)
-	}
-	if !mayHaveCompactionTrigger(body) {
+	if !compactionTriggerNeedsDecode(body) {
 		return body, false, nil
 	}
-	input := lastRawObjectMember(root, "input")
+	// 直接读取历史项的类型，让普通长会话和图片请求复用原始字节。
+	// 重复键与异常输入沿用完整解码的既有语义。
+	root := parseRawJSONView(body)
+	if !json.Valid(body) || !utf8.Valid(body) || !root.IsObject() || hasDuplicateJSONObjectKeys(root) {
+		return normalizeCompactionTriggerInputOrderDecoded(body)
+	}
+	input := root.Get("input")
 	if !input.IsArray() {
 		return body, false, nil
 	}
-	triggerCount, lastIsTrigger := 0, false
+	items := make([]string, 0)
+	triggerCount := 0
+	lastIsTrigger := false
+	duplicateKeys := false
 	input.ForEach(func(_, item gjson.Result) bool {
-		lastIsTrigger = isRawCompactionTrigger(item)
+		if item.IsObject() && hasDuplicateJSONObjectKeys(item) {
+			duplicateKeys = true
+			return false
+		}
+		typ := item.Get("type")
+		lastIsTrigger = item.IsObject() && typ.Type == gjson.String && typ.Str == "compaction_trigger"
 		if lastIsTrigger {
 			triggerCount++
+		} else {
+			items = append(items, item.Raw)
 		}
 		return true
 	})
+	if duplicateKeys {
+		return normalizeCompactionTriggerInputOrderDecoded(body)
+	}
 	if triggerCount == 0 || (triggerCount == 1 && lastIsTrigger) {
 		return body, false, nil
 	}
-	const trigger = `{"type":"compaction_trigger"}`
-	keys := make([]string, 0, 32)
-	dedup := hasDuplicateJSONObjectKeysIn(root, &keys)
-	return rewriteRawObjectMember(body, root, input, dedup, len(input.Raw)+len(trigger)+1, func(dst []byte) []byte {
-		dst = append(dst, '[')
-		first := true
-		input.ForEach(func(_, item gjson.Result) bool {
-			if isRawCompactionTrigger(item) {
-				return true
-			}
-			if !first {
-				dst = append(dst, ',')
-			}
-			first = false
-			dst = append(dst, item.Raw...)
-			return true
-		})
-		if !first {
-			dst = append(dst, ',')
-		}
-		dst = append(dst, trigger...)
-		return append(dst, ']')
-	}), true, nil
-}
-
-// isRawCompactionTrigger reports whether item is an object whose last "type"
-// member is the string "compaction_trigger".
-func isRawCompactionTrigger(item gjson.Result) bool {
-	if !item.IsObject() {
-		return false
+	// 重排前核对所有嵌套对象，使输出继续采用完整解码的末值语义。
+	if _, conflict := requestmodel.ConflictingField("application/json", body); conflict {
+		return normalizeCompactionTriggerInputOrderDecoded(body)
 	}
-	typ := lastRawObjectMember(item, "type")
-	return typ.Type == gjson.String && typ.Str == "compaction_trigger"
+	items = append(items, `{"type":"compaction_trigger"}`)
+	return replaceOpenAIRawInput(body, input, items), true, nil
 }
 
-// normalizeCompactionTriggerInputOrderDecoded is the decoding form, kept for
-// a body that is not a valid JSON object (the decoder's error is returned).
 func normalizeCompactionTriggerInputOrderDecoded(body []byte) ([]byte, bool, error) {
 	var payload map[string]any
 	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
@@ -132,29 +115,44 @@ func normalizeCompactionTriggerInputOrderDecoded(body []byte) ([]byte, bool, err
 
 var compactionTriggerToken = []byte("compaction_trigger")
 
-// mayHaveCompactionTrigger reports whether any top-level "input" member
-// of the valid body is an array with an object that has any "type" member
-// equal to "compaction_trigger". When it is false, the decoded input (the
-// last "input", each item's last "type") has no trigger either. The walk
-// never unescapes a value (forEachRawJSONMember; rr9).
-func mayHaveCompactionTrigger(body []byte) bool {
-	found := false
-	forEachRawJSONMember(parseRawJSONView(body), func(key, input gjson.Result) bool {
-		if key.Str != "input" || !input.IsArray() {
-			return true
-		}
-		forEachRawJSONMember(input, func(_, item gjson.Result) bool {
-			if item.IsObject() {
-				forEachRawJSONMember(item, func(name, value gjson.Result) bool {
-					found = name.Str == "type" && value.Type == gjson.String && rawJSONStringIs(value.Raw, "compaction_trigger")
-					return !found
-				})
-			}
-			return !found
-		})
-		return !found
+// compactionTriggerNeedsDecode lets bodies whose input order cannot change
+// skip the full decode. Without a \u escape that spells plain ASCII, every
+// decoded "compaction_trigger" string is a literal occurrence of the token, so:
+//   - no occurrence means no trigger;
+//   - a single occurrence that is the type of the last input item, as read
+//     through the zero-copy view, means the decoder sees either that same item
+//     as the only trigger or, when a duplicate member shadows it, no trigger.
+//
+// Either way the body is returned unchanged. Such a body must still be a valid
+// JSON object, so decode errors keep surfacing from the original path.
+func compactionTriggerNeedsDecode(body []byte) bool {
+	if JSONMayEscapePlainASCII(body) {
+		return true
+	}
+	switch bytes.Count(body, compactionTriggerToken) {
+	case 0:
+		trimmed := bytes.TrimLeft(body, " \t\r\n")
+		return len(trimmed) == 0 || trimmed[0] != '{' || !gjson.ValidBytes(body)
+	case 1:
+		return !compactionTriggerIsLastInputItem(body) || !gjson.ValidBytes(body)
+	default:
+		return true
+	}
+}
+
+// compactionTriggerIsLastInputItem reports whether the last element of the
+// top-level input array is an object whose type is "compaction_trigger".
+func compactionTriggerIsLastInputItem(body []byte) bool {
+	input := parseRawJSONView(body).Get("input")
+	if !input.IsArray() {
+		return false
+	}
+	var last gjson.Result
+	input.ForEach(func(_, item gjson.Result) bool {
+		last = item
+		return true
 	})
-	return found
+	return last.IsObject() && last.Get("type").String() == "compaction_trigger"
 }
 
 func isOpenAINativeCompactionV2(c *gin.Context) bool {
@@ -265,8 +263,7 @@ func HasCompactionTriggerInInput(body []byte) bool {
 	if !bytes.Contains(body, compactionTriggerToken) && !JSONMayEscapePlainASCII(body) {
 		return false
 	}
-	// A read-only view: GetBytes would copy all of input (review rr3).
-	input := firstRawJSONMember(parseRawJSONView(body), "input")
+	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
 		return false
 	}
