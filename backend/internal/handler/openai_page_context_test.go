@@ -298,13 +298,3 @@ func normalizeCodexUntrustedContextUncharged(body []byte) ([]byte, bool) {
 	}
 	return got, changed
 }
-
-// mustNorm adapts the charged normalizer to the two-value shape the upstream
-// v0.2.26 tests use. A refused charge panics: these fixtures never refuse.
-func mustNorm(charge func() error, body []byte) ([]byte, bool) {
-	got, changed, err := normalizeCodexUntrustedContext(charge, body)
-	if err != nil {
-		panic(err)
-	}
-	return got, changed
-}

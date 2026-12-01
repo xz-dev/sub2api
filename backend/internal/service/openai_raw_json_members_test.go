@@ -168,7 +168,7 @@ func TestRawJSONMemberSitesParity(t *testing.T) {
 	bodies = append(bodies, rawMembersParityCorpus...)
 	for _, text := range bodies {
 		body := []byte(text)
-		require.Equal(t, mayHaveCompactionTriggerGJSON(body), mayHaveCompactionTrigger(body), text)
+		require.Equal(t, mayHaveCompactionTriggerGJSON(body), compactionTriggerNeedsDecode(body), text)
 		require.Equal(t, emptyBase64InputImageGJSON(gjson.GetBytes(body, "input")),
 			openAIJSONValueMayContainEmptyBase64InputImage(parseRawJSONView(body).Get("input")), text)
 		scratch := make([]string, 0, 32)
@@ -268,7 +268,7 @@ func profiledAllocBytes(t *testing.T, markers ...string) []int64 {
 //go:noinline
 func rawJSONMemberSitesUnderTest(body []byte, input, item gjson.Result, scratch *[]string) [5]bool {
 	return [5]bool{
-		mayHaveCompactionTrigger(body),
+		compactionTriggerNeedsDecode(body),
 		hasDuplicateJSONObjectKeysIn(item, scratch),
 		hasDuplicateJSONObjectKeysIn(parseRawJSONView(body), scratch),
 		openAIRequestBodyMayContainEmptyBase64InputImage(body),
