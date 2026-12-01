@@ -435,3 +435,22 @@ func rawJSONRootMember(body []byte, name string) gjson.Result {
 	}
 	return v
 }
+func mayHaveCompactionTrigger(body []byte) bool {
+	found := false
+	forEachRawJSONMember(parseRawJSONView(body), func(key, input gjson.Result) bool {
+		if key.Str != "input" || !input.IsArray() {
+			return true
+		}
+		forEachRawJSONMember(input, func(_, item gjson.Result) bool {
+			if item.IsObject() {
+				forEachRawJSONMember(item, func(name, value gjson.Result) bool {
+					found = name.Str == "type" && value.Type == gjson.String && rawJSONStringIs(value.Raw, "compaction_trigger")
+					return !found
+				})
+			}
+			return !found
+		})
+		return !found
+	})
+	return found
+}
