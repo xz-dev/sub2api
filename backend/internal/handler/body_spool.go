@@ -122,6 +122,7 @@ func releaseRequestBodySpool(c *gin.Context) {
 		return
 	}
 	st.released = true
+	clearPendingAccountModeration(c)
 	if st.spool != nil {
 		_ = st.spool.Close()
 	}

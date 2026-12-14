@@ -175,3 +175,37 @@ func TestRequestDecodeSitesMutations(t *testing.T) {
 	require.Contains(t, decodeClassProblem("k", `gated body:{"input":[]}: x`), "on the verified-raw list")
 	require.Empty(t, decodeClassProblem("k", `gated body:{"input":[{"type":"compaction_trigger"}]}: x`))
 }
+
+// The OpenAI max_tokens patch can materialize a tree, not just a number.
+func TestRequestDecodeSitesTokenLimitsOffList(t *testing.T) {
+	for _, body := range []string{
+		`{"max_tokens":[{"n":1}]}`,
+		`{"max_\u0074okens":[{"n":1}]}`,
+	} {
+		raw := []byte(body)
+		ok, reason := VerifiedRawResponsesRequest(raw, nil)
+		require.False(t, ok, body)
+		require.NotEmpty(t, reason)
+		view := newOpenAIRequestView(raw)
+		require.Equal(t, []any{map[string]any{"n": float64(1)}}, openAITokenLimitValue(view.MaxTokens))
+	}
+}
+
+func TestRequestDecodeSitesReasoningReplayOffList(t *testing.T) {
+	for _, body := range []string{
+		`{"in\u0070ut":[{"type":"reasoning","content":[{}]}]}`,
+		`{"input":[{"ty\u0070e":"reasoning","content":[{}]}]}`,
+		`{"input":[{"type":"reasoning","con\u0074ent":[{}]}]}`,
+		`{"input":[{"type":"reas\u006fning","content":[{}]}]}`,
+	} {
+		raw := []byte(body)
+		ok, reason := VerifiedRawResponsesRequest(raw, nil)
+		require.False(t, ok, body)
+		require.NotEmpty(t, reason)
+		view := newOpenAIRequestView(raw)
+		normalized, changed, err := normalizeOpenAIResponsesReasoningContentReplayWithInput(raw, view.Input)
+		require.NoError(t, err)
+		require.True(t, changed, body)
+		require.JSONEq(t, `{"input":[{"type":"reasoning"}]}`, string(normalized))
+	}
+}

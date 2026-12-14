@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
@@ -16,80 +17,68 @@ const contentSessionSeedPrefix = "compat_cs_"
 // only from request fields that remain stable across independent prompts.
 const contentStablePrefixSessionSeedPrefix = "compat_csp_"
 
-// contentSessionSeed field indexes.
-const (
-	contentSeedModelField = iota
-	contentSeedToolsField
-	contentSeedFunctionsField
-	contentSeedInstructionsField
-	contentSeedMessagesField
-	contentSeedInputField
-	contentSessionSeedFieldCount
-	allContentSessionSeedFields = 1<<contentSessionSeedFieldCount - 1
-)
-
-// contentSessionSeedFields are the root members the seed is built from
-// (raw views into the body).
-type contentSessionSeedFields [contentSessionSeedFieldCount]gjson.Result
-
-// deriveOpenAIContentSessionSeed builds a stable session seed from an
-// OpenAI-format request body. Only fields constant across conversation turns
-// are included: model, tools/functions definitions, the leading system/developer
-// prompt prefix, instructions (Responses API), and the first user message.
-// Supports both Chat Completions (messages) and Responses API (input).
-//
-// The seed can be as large as the body (raw: fields). It is built in two
-// passes, the first only measuring it, so it is allocated once at its exact
-// size (rr10: Builder growth cost about 5 x the seed); each pass has its own
-// budget and makes the same decisions. GenerateSessionHash hashes the seed
-// as it is written instead (hashOpenAIContentSessionSeed) and never holds it.
-func deriveOpenAIContentSessionSeed(body []byte) string {
-	fields, ok := scanContentSessionSeedFields(body)
-	if !ok {
-		return ""
-	}
-	var n contentSeedLen
-	if !writeContentSessionSeed(&n, &fields) {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(contentSessionSeedPrefix) + int(n))
-	_, _ = b.WriteString(contentSessionSeedPrefix)
-	writeContentSessionSeed(&b, &fields)
-	return b.String()
+type openAISessionRootFields struct {
+	eventType          gjson.Result
+	response           gjson.Result
+	promptCacheKey     gjson.Result
+	previousResponseID gjson.Result
+	model              gjson.Result
+	tools              gjson.Result
+	functions          gjson.Result
+	instructions       gjson.Result
+	messages           gjson.Result
+	input              gjson.Result
 }
 
-// contentSeedLen counts what is written to it.
-type contentSeedLen int
-
-func (n *contentSeedLen) WriteString(s string) (int, error) {
-	*n += contentSeedLen(len(s))
-	return len(s), nil
-}
-
-// scanContentSessionSeedFields finds the seed's root members (the first of
-// each name), reading them raw: a root string is unescaped only when the
-// seed is written, within its budget (rr10).
-func scanContentSessionSeedFields(body []byte) (fields contentSessionSeedFields, ok bool) {
+// scanOpenAISessionRootFields finds the session derivation's root members
+// (the first of each name), reading them raw: a root string is unescaped only
+// when the seed is written, within its budget (rr10).
+func scanOpenAISessionRootFields(body []byte) (fields openAISessionRootFields, directRoot bool, ok bool) {
 	if len(body) == 0 {
-		return fields, false
+		return openAISessionRootFields{}, false, false
 	}
-	var seen uint8
 	// Match gjson.GetBytes by starting at the first root container, even when
-	// malformed input has a non-JSON prefix.
+	// malformed input has a non-JSON prefix. directRoot is true only when all
+	// leading bytes before '{' are <= ' ', matching gjson.Parse.
 	root := body
+	foundRoot := false
+	directRoot = true
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
 		case '{':
 			root = body[i:]
-			goto scanRoot
+			foundRoot = true
 		case '[':
-			return fields, false
+			return openAISessionRootFields{}, false, false
+		default:
+			if body[i] > ' ' {
+				directRoot = false
+			}
+		}
+		if foundRoot {
+			break
 		}
 	}
-	return fields, false
+	if !foundRoot {
+		return openAISessionRootFields{}, false, false
+	}
 
-scanRoot:
+	const (
+		typeBit uint16 = 1 << iota
+		responseBit
+		promptCacheKeyBit
+		previousResponseIDBit
+		modelBit
+		toolsBit
+		functionsBit
+		instructionsBit
+		messagesBit
+		inputBit
+		allSessionRootBits = typeBit | responseBit | promptCacheKeyBit | previousResponseIDBit |
+			modelBit | toolsBit | functionsBit | instructionsBit | messagesBit | inputBit
+	)
+
+	var seen uint16
 	nextKeyOffset := 1
 	forEachRawJSONMember(parseRawJSONView(root), func(key, value gjson.Result) bool {
 		if key.Index < nextKeyOffset || key.Index > len(root) {
@@ -102,63 +91,95 @@ scanRoot:
 		}
 		nextKeyOffset = value.Index + len(value.Raw)
 
-		field := -1
 		switch key.Str {
+		case "type":
+			if seen&typeBit == 0 {
+				fields.eventType = value
+				seen |= typeBit
+			}
+		case "response":
+			if seen&responseBit == 0 {
+				fields.response = value
+				seen |= responseBit
+			}
+		case "prompt_cache_key":
+			if seen&promptCacheKeyBit == 0 {
+				fields.promptCacheKey = value
+				seen |= promptCacheKeyBit
+			}
+		case "previous_response_id":
+			if seen&previousResponseIDBit == 0 {
+				fields.previousResponseID = value
+				seen |= previousResponseIDBit
+			}
 		case "model":
-			field = contentSeedModelField
+			if seen&modelBit == 0 {
+				fields.model = value
+				seen |= modelBit
+			}
 		case "tools":
-			field = contentSeedToolsField
+			if seen&toolsBit == 0 {
+				fields.tools = value
+				seen |= toolsBit
+			}
 		case "functions":
-			field = contentSeedFunctionsField
+			if seen&functionsBit == 0 {
+				fields.functions = value
+				seen |= functionsBit
+			}
 		case "instructions":
-			field = contentSeedInstructionsField
+			if seen&instructionsBit == 0 {
+				fields.instructions = value
+				seen |= instructionsBit
+			}
 		case "messages":
-			field = contentSeedMessagesField
+			if seen&messagesBit == 0 {
+				fields.messages = value
+				seen |= messagesBit
+			}
 		case "input":
-			field = contentSeedInputField
+			if seen&inputBit == 0 {
+				fields.input = value
+				seen |= inputBit
+			}
 		}
-		if field < 0 {
-			return true
-		}
-		mask := uint8(1 << field)
-		if seen&mask == 0 {
-			fields[field] = value
-			seen |= mask
-		}
-		return seen != allContentSessionSeedFields
+		return seen != allSessionRootBits
 	})
-	return fields, true
+	return fields, directRoot, true
 }
 
-// writeContentSessionSeed writes the seed after contentSessionSeedPrefix
-// to b and reports whether it wrote anything (an empty seed is no seed).
-// Every canonical form and unescape is paid from one fresh budget
-// (derivedKeyBudgetBytes); past it a field is written "raw:" and as sent.
-func writeContentSessionSeed(w io.StringWriter, fields *contentSessionSeedFields) bool {
+// writeOpenAIContentSessionSeedFromFields writes the seed after prefix in
+// deriveOpenAIContentSessionSeed's field order and format, and reports
+// whether it wrote anything (an empty seed is no seed). Every canonical form
+// and unescape is paid from one fresh budget (derivedKeyBudgetBytes); past it
+// a field is written "raw:" and as sent. The two passes in
+// deriveOpenAIContentSessionSeed each get a fresh budget and make the same
+// decisions.
+func writeOpenAIContentSessionSeedFromFields(w io.StringWriter, fields openAISessionRootFields, prefix string) bool {
 	budget := newDerivedKeyBudget()
-	b := &contentSeedWriter{w: w}
+	b := &contentSeedWriter{w: w, prefix: prefix}
 
-	writeContentSeedString(b, budget, "model=", fields[contentSeedModelField])
+	writeContentSeedString(b, budget, "model=", fields.model)
 
-	if tools := fields[contentSeedToolsField]; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
+	if tools := fields.tools; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
 		_, _ = b.WriteString("|tools=")
 		writeContentSeedJSON(b, budget, tools.Raw)
 	}
 
-	if funcs := fields[contentSeedFunctionsField]; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
+	if funcs := fields.functions; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
 		_, _ = b.WriteString("|functions=")
 		writeContentSeedJSON(b, budget, funcs.Raw)
 	}
 
-	writeContentSeedString(b, budget, "|instructions=", fields[contentSeedInstructionsField])
+	writeContentSeedString(b, budget, "|instructions=", fields.instructions)
 
 	firstUserCaptured := false
 
-	msgs := fields[contentSeedMessagesField]
+	msgs := fields.messages
 	if msgs.Exists() && msgs.IsArray() {
 		systemPrefixOpen := true
 		forEachRawJSONMember(msgs, func(_, msg gjson.Result) bool {
-			role := msg.Get("role").String()
+			role := rawJSONMemberString(firstRawJSONMember(msg, "role"))
 			switch role {
 			case "system", "developer":
 				if systemPrefixOpen {
@@ -181,13 +202,13 @@ func writeContentSessionSeed(w io.StringWriter, fields *contentSessionSeedFields
 			}
 			return true
 		})
-	} else if inp := fields[contentSeedInputField]; inp.Exists() {
+	} else if inp := fields.input; inp.Exists() {
 		if inp.Type == gjson.String {
 			writeContentSeedString(b, budget, "|input=", inp)
 		} else if inp.IsArray() {
 			systemPrefixOpen := true
 			forEachRawJSONMember(inp, func(_, item gjson.Result) bool {
-				role := item.Get("role").String()
+				role := rawJSONMemberString(firstRawJSONMember(item, "role"))
 				switch role {
 				case "system", "developer":
 					if systemPrefixOpen {
@@ -210,7 +231,7 @@ func writeContentSessionSeed(w io.StringWriter, fields *contentSessionSeedFields
 					// must not change the identity of an existing session.
 					systemPrefixOpen = false
 				}
-				if !firstUserCaptured && item.Get("type").String() == "input_text" {
+				if !firstUserCaptured && rawJSONMemberString(firstRawJSONMember(item, "type")) == "input_text" {
 					_, _ = b.WriteString("|first_user=")
 					text := firstRawJSONMember(item, "text")
 					if s, ok := budget.stringValue(text); !ok {
@@ -228,15 +249,123 @@ func writeContentSessionSeed(w io.StringWriter, fields *contentSessionSeedFields
 	return b.wrote
 }
 
-// contentSeedWriter notes whether anything was written.
+// contentSeedWriter writes prefix before the first seed part and notes
+// whether anything was written.
 type contentSeedWriter struct {
-	w     io.StringWriter
-	wrote bool
+	w      io.StringWriter
+	prefix string
+	wrote  bool
 }
 
 func (c *contentSeedWriter) WriteString(s string) (int, error) {
-	c.wrote = true
+	if !c.wrote {
+		if _, err := c.w.WriteString(c.prefix); err != nil {
+			return 0, err
+		}
+		c.wrote = true
+	}
 	return c.w.WriteString(s)
+}
+
+// contentSeedLen counts what is written to it.
+type contentSeedLen int
+
+func (n *contentSeedLen) WriteString(s string) (int, error) {
+	*n += contentSeedLen(len(s))
+	return len(s), nil
+}
+
+// deriveOpenAIBodySessionHashes extracts an explicit body session key or
+// hashes the content fallback in one zero-copy root scan. It is byte
+// equivalent to explicitOpenAIRequestSessionID (without headers) followed by
+// deriveOpenAIContentSessionSeed and deriveOpenAISessionHashes.
+func deriveOpenAIBodySessionHashes(body []byte, isGrok bool) (currentHash string, legacyHash string) {
+	return deriveOpenAIBodySessionHashesForRequest(nil, body, isGrok)
+}
+
+// deriveOpenAIBodySessionHashesForRequest is deriveOpenAIBodySessionHashes
+// with the request's body spool: raw seed fields containing markers are
+// expanded as they are hashed, so the skeleton and the whole body agree.
+func deriveOpenAIBodySessionHashesForRequest(c *gin.Context, body []byte, isGrok bool) (currentHash string, legacyHash string) {
+	fields, directRoot, ok := scanOpenAISessionRootFields(body)
+	if !ok {
+		return "", ""
+	}
+	lowerModel := strings.ToLower(strings.TrimSpace(rawJSONMemberString(fields.model)))
+
+	// Explicit prompt_cache_key (including a WS response.* envelope) applies
+	// only without non-whitespace leading bytes, as openAIRequestPayloadView.
+	var explicitID string
+	if directRoot {
+		eventType := strings.ToLower(strings.TrimSpace(rawJSONMemberString(fields.eventType)))
+		if strings.HasPrefix(eventType, "response.") && fields.response.Exists() && fields.response.IsObject() {
+			explicitID = strings.TrimSpace(fields.response.Get("prompt_cache_key").String())
+		} else {
+			explicitID = strings.TrimSpace(rawJSONMemberString(fields.promptCacheKey))
+		}
+	}
+
+	// Grok groups fall back to a response previous_response_id.
+	if explicitID == "" && isGrok {
+		if prevID := strings.TrimSpace(rawJSONMemberString(fields.previousResponseID)); prevID != "" &&
+			ClassifyOpenAIPreviousResponseIDKind(prevID) == OpenAIPreviousResponseIDKindResponseID {
+			explicitID = "grok-prev-resp:" + prevID
+		}
+	}
+
+	if explicitID != "" {
+		if isGrok {
+			explicitID = grokStickyAffinitySeedWithModel(explicitID, lowerModel)
+		}
+		return deriveOpenAISessionHashesForRequest(c, explicitID)
+	}
+
+	prefix := contentSessionSeedPrefix
+	if isGrok {
+		prefix = grokStickyAffinitySeedWithModel(contentSessionSeedPrefix, lowerModel)
+	}
+	currentHash, legacyHash, ok = hashOpenAIContentSessionSeedFromFields(c, fields, prefix)
+	if !ok {
+		return "", ""
+	}
+	return currentHash, legacyHash
+}
+
+func grokStickyAffinitySeedWithModel(sessionID, lowerModel string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	if lowerModel == "" {
+		return "grok-affinity:v1:" + sessionID
+	}
+	return "grok-affinity:v1:" + lowerModel + ":" + sessionID
+}
+
+// deriveOpenAIContentSessionSeed builds a stable session seed from an
+// OpenAI-format request body. Only fields constant across conversation turns
+// are included: model, tools/functions definitions, the leading system/developer
+// prompt prefix, instructions (Responses API), and the first user message.
+// Supports both Chat Completions (messages) and Responses API (input).
+//
+// The seed can be as large as the body (raw: fields). It is built in two
+// passes, the first only measuring it, so it is allocated once at its exact
+// size (rr10: Builder growth cost about 5 x the seed); each pass has its own
+// budget and makes the same decisions. GenerateSessionHash hashes the seed
+// as it is written instead and never holds it.
+func deriveOpenAIContentSessionSeed(body []byte) string {
+	fields, _, ok := scanOpenAISessionRootFields(body)
+	if !ok {
+		return ""
+	}
+	var n contentSeedLen
+	if !writeOpenAIContentSessionSeedFromFields(&n, fields, contentSessionSeedPrefix) {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(int(n))
+	writeOpenAIContentSessionSeedFromFields(&b, fields, contentSessionSeedPrefix)
+	return b.String()
 }
 
 // contentSeedDecodeMaxValues: the most JSON values a content-seed field
@@ -322,7 +451,8 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 		return false
 	}
 
-	if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
+	root := parseRawJSONView(body)
+	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
 		anchored := false
 		messages.ForEach(func(_, message gjson.Result) bool {
 			if strings.TrimSpace(message.Get("role").String()) != "user" {
@@ -334,7 +464,7 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 		return anchored
 	}
 
-	input := gjson.GetBytes(body, "input")
+	input := root.Get("input")
 	if !input.Exists() {
 		return false
 	}
@@ -413,13 +543,14 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 		hasStablePrefix = true
 	}
 
-	if tools := gjson.GetBytes(body, "tools"); tools.Exists() && tools.IsArray() {
+	root := parseRawJSONView(body)
+	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
 		appendJSON("tools", tools)
 	}
-	if funcs := gjson.GetBytes(body, "functions"); funcs.Exists() && funcs.IsArray() {
+	if funcs := root.Get("functions"); funcs.Exists() && funcs.IsArray() {
 		appendJSON("functions", funcs)
 	}
-	if instructions := gjson.GetBytes(body, "instructions"); strings.TrimSpace(instructions.String()) != "" {
+	if instructions := root.Get("instructions"); strings.TrimSpace(instructions.String()) != "" {
 		appendJSON("instructions", instructions)
 	}
 
@@ -434,9 +565,9 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 		})
 	}
 
-	if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
+	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
 		appendSystemMessages(messages)
-	} else if input := gjson.GetBytes(body, "input"); input.Exists() && input.IsArray() {
+	} else if input := root.Get("input"); input.Exists() && input.IsArray() {
 		appendSystemMessages(input)
 	}
 

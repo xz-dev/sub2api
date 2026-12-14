@@ -300,7 +300,7 @@ func TestOpenAISessionAffinityHeaderCrossesWebSocketHTTPBridge(t *testing.T) {
 	c := sessionAffinityTestContext(t, "/v1/responses", nil, map[string]string{openCodeSessionIDHeader: "stable-session"})
 	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(
 		context.Background(), c, sessionAffinityTestAccount(true), "configured-upstream-key",
-		payload, len(payload), "logical-model", "", "", "", "", 1, func([]byte) error { return nil },
+		payload, len(payload), "logical-model", "", "", "", "", 1, nil, func([]byte) error { return nil },
 	)
 	require.NoError(t, err)
 	require.NotNil(t, result)

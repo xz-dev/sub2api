@@ -141,6 +141,21 @@ func TestIsVerifiedRawAccount(t *testing.T) {
 	}
 	ok, reason := IsVerifiedRawAccount(base(), OpenAIUpstreamTransportHTTPSSE)
 	require.True(t, ok, reason)
+	for _, tc := range []struct{ name, platform string }{
+		{"IsOllamaCloud", PlatformOllamaCloud},
+		{"IsMultiProtocolAPIKey", PlatformDeepseek},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flag, found := rawDecisiveAccountReads[tc.name]
+			require.True(t, found)
+			a := base()
+			require.True(t, flag.verified(a))
+			a.Platform = tc.platform
+			require.False(t, flag.verified(a))
+			ok, _ := IsVerifiedRawAccount(a, OpenAIUpstreamTransportHTTPSSE)
+			require.False(t, ok)
+		})
+	}
 	for name, mutate := range map[string]func(a *Account){
 		"oauth":       func(a *Account) { a.Type = AccountTypeOAuth },
 		"passthrough": func(a *Account) { a.Extra["openai_passthrough"] = true },

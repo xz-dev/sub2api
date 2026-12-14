@@ -202,7 +202,7 @@ func TestOpenAIGatewayService_Forward_DecodedMutationKeepsLaterFieldDeletes(t *t
 func TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndStripsPromptCacheOptions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	runForward := func(t *testing.T, body []byte) []byte {
+	runForward := func(t *testing.T, body []byte, chargeErr error) ([]byte, error) {
 		t.Helper()
 		upstream := &httpUpstreamRecorder{
 			resp: &http.Response{
@@ -231,24 +231,80 @@ func TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndStripsPromptCacheOpt
 		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
 		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 
+		if chargeErr != nil {
+			// Avoid the account-level conversion charge so this exercises only the request rewrite.
+			account.Extra["openai_responses_mode"] = "force_responses"
+			c.Set(RequestConversionChargeKey, func() error { return chargeErr })
+		}
 		result, err := svc.Forward(context.Background(), c, account, body)
-		require.NoError(t, err)
+		if err != nil {
+			require.Empty(t, upstream.requests)
+			return nil, err
+		}
 		require.NotNil(t, result)
-		return upstream.lastBody
+		return upstream.lastBody, nil
 	}
 
 	t.Run("max_tokens 归一化为 max_output_tokens 并移除 prompt_cache_options", func(t *testing.T) {
-		out := runForward(t, []byte(`{"model":"gpt-5.4","stream":false,"max_tokens":256,"prompt_cache_options":{"enabled":true},"input":[{"type":"message","content":"hi"}]}`))
+		out, err := runForward(t, []byte(`{"model":"gpt-5.4","stream":false,"max_tokens":256,"prompt_cache_options":{"enabled":true},"input":[{"type":"message","content":"hi"}]}`), nil)
+		require.NoError(t, err)
 		require.Equal(t, int64(256), gjson.GetBytes(out, "max_output_tokens").Int())
 		require.False(t, gjson.GetBytes(out, "max_tokens").Exists())
 		require.False(t, gjson.GetBytes(out, "prompt_cache_options").Exists())
 	})
 
 	t.Run("同时存在时保留 max_output_tokens 丢弃 max_tokens", func(t *testing.T) {
-		out := runForward(t, []byte(`{"model":"gpt-5.4","stream":false,"max_tokens":256,"max_output_tokens":512,"input":[{"type":"message","content":"hi"}]}`))
+		out, err := runForward(t, []byte(`{"model":"gpt-5.4","stream":false,"max_tokens":256,"max_output_tokens":512,"input":[{"type":"message","content":"hi"}]}`), nil)
+		require.NoError(t, err)
 		require.Equal(t, int64(512), gjson.GetBytes(out, "max_output_tokens").Int())
 		require.False(t, gjson.GetBytes(out, "max_tokens").Exists())
 	})
+
+	for _, tc := range []struct {
+		name, fields string
+		want         any
+		chargeErr    error
+	}{
+		{"string", `"max_tokens":"256"`, "256", ErrRequestConversionRefused},
+		{"escaped", `"max_tokens":"2\u00356"`, "256", nil},
+		{"number", `"max_tokens":256`, float64(256), ErrRequestConversionRefused},
+		{"keeps target", `"max_tokens":"2\u00356","max_output_tokens":"512"`, "512", ErrRequestConversionRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.4","input":[{"type":"message","content":"hi"}],` + tc.fields + `}`)
+			out, err := runForward(t, body, tc.chargeErr)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, gjson.GetBytes(out, "max_output_tokens").Value())
+			require.False(t, gjson.GetBytes(out, "max_tokens").Exists())
+		})
+	}
+
+	t.Run("refuses escaped string before forwarding", func(t *testing.T) {
+		_, err := runForward(t, []byte(`{"model":"gpt-5.4","input":[{"type":"message","content":"hi"}],"max_tokens":"2\u00356"}`), ErrRequestConversionRefused)
+		require.ErrorIs(t, err, ErrRequestConversionRefused)
+	})
+}
+
+func TestNormalizeAnthropicMaxTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       any
+	}{
+		{"string", `{"max_output_tokens":"256"}`, "256"},
+		{"escaped", `{"max_output_tokens":"2\u00356"}`, "256"},
+		{"number", `{"max_output_tokens":256}`, float64(256)},
+		{"keeps target", `{"max_output_tokens":"256","max_tokens":"512"}`, "512"},
+		{"first duplicate", `{"max_output_tokens":"256","max_output_tokens":"512"}`, "256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := newOpenAIRequestView([]byte(tc.body))
+			decoded, err := view.DecodeFullBody(NoConversionCharge)
+			require.NoError(t, err)
+			normalizeAnthropicMaxTokens(decoded, view.MaxOutputTokens)
+			require.Equal(t, tc.want, decoded["max_tokens"])
+			require.NotContains(t, decoded, "max_output_tokens")
+		})
+	}
 }
 
 func TestOpenAIGatewayService_Forward_MappedImageModelUsesImageGate(t *testing.T) {

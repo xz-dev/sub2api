@@ -13,9 +13,17 @@ import (
 // failure must name the mutated function (review rr5 item 6).
 func TestRequestConvertersChargeFirstMutations(t *testing.T) {
 	const charge = "if err := ChargeRequestConversion(c); err != nil {\n\t\treturn nil, err\n\t}"
+	// Leave the other conversions charged so only the shared helper tests caller propagation.
+	const earlyGeminiCall = "s.forwardClaudeBodyAsOpenAI()\n\t" + charge
 	mutations := []struct {
 		name, file, old, new, want string
 	}{
+		{"Gemini shared helper before Chat charge", "gemini_chat_completions_compat_service.go",
+			charge, earlyGeminiCall, "GeminiMessagesCompatService.ForwardAsChatCompletions"},
+		{"Gemini shared helper before Responses charge", "gemini_responses_compat_service.go",
+			charge, earlyGeminiCall, "GeminiMessagesCompatService.ForwardAsResponses"},
+		{"Gemini history before Responses charge", "gemini_responses_compat_service.go",
+			charge, "s.resolveGeminiResponsesPreviousHistory()\n\t" + charge, "GeminiMessagesCompatService.ForwardAsResponses"},
 		{"main-path charge removed, a branch still charges", "openai_gateway_chat_completions.go",
 			"\t// Chat -> Responses: a protocol converter, its charge first (review rr3).\n\t" + charge, "",
 			"OpenAIGatewayService.forwardAsChatCompletions"},

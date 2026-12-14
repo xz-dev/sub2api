@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -266,18 +267,30 @@ func (h *AsyncImageHandler) failTask(taskID string, statusCode int, taskErr json
 }
 
 func newAsyncImageContext(c *gin.Context, body []byte, timeoutDuration time.Duration) (*gin.Context, *httptest.ResponseRecorder, context.CancelFunc, error) {
-	// The task keeps body after Submit returns and the ingress reservation is
-	// released, so it holds the body, and whatever it buffers, on its own one.
-	retained, releaseBody, err := pkghttputil.DetachRequestBodyMemory(c.Request.Context(), int64(len(body)))
+	// A rewritten moderation body is a separate allocation; a borrowed
+	// preread body is already counted in the task's request body.
+	n := int64(len(body))
+	v, _ := c.Get(pendingAccountModerationContextKey)
+	if pending, _ := v.(*pendingAccountModeration); pending != nil {
+		audit := pending.input.Body
+		if len(audit) > 0 && (len(audit) != len(body) || &audit[0] != &body[0]) {
+			n += int64(len(audit))
+		}
+	}
+	var spool *bodySpoolState
+	if v, ok := c.Get(bodySpoolStateKey); ok {
+		spool, _ = v.(*bodySpoolState)
+		// Charge.Detach only transfers up to the remaining charge.
+		if spool == nil || spool.released || spool.charge == nil || spool.charge.Bytes() < n {
+			return nil, nil, nil, pkghttputil.ErrRequestBodyMemoryBudget
+		}
+	}
+	retained, releaseBody, err := pkghttputil.DetachRequestBodyMemory(c.Request.Context(), n)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	base := context.WithoutCancel(retained)
 	executionCtx, cancelExecution := context.WithTimeout(base, timeoutDuration)
-	cancel := func() {
-		cancelExecution()
-		releaseBody()
-	}
 	request := c.Request.Clone(executionCtx)
 	request.Body = pkghttputil.NewPrereadBody(body)
 	request.GetBody = func() (io.ReadCloser, error) {
@@ -286,7 +299,22 @@ func newAsyncImageContext(c *gin.Context, body []byte, timeoutDuration time.Dura
 	request.ContentLength = int64(len(body))
 	request.URL.Path = strings.TrimSuffix(request.URL.Path, "/async")
 
+	// Gin copies the map, not its values. Move pending moderation to the
+	// task and leave the spool and its conversion closure on the request.
 	taskCtx := c.Copy()
+	c.Set(pendingAccountModerationContextKey, nil)
+	delete(taskCtx.Keys, bodySpoolStateKey)
+	delete(taskCtx.Keys, service.RequestConversionChargeKey)
+	releaseSpool := func() {}
+	if spool != nil {
+		releaseSpool = spool.charge.Detach(n)
+	}
+	cancel := sync.OnceFunc(func() {
+		cancelExecution()
+		clearPendingAccountModeration(taskCtx)
+		releaseBody()
+		releaseSpool()
+	})
 	recorder := httptest.NewRecorder()
 	recorderCtx, _ := gin.CreateTestContext(recorder)
 	taskCtx.Writer = recorderCtx.Writer

@@ -28,6 +28,10 @@ var requestConverters = map[string]bool{
 	"AnthropicToChatCompletionsRequest":            true,
 	"TransformClaudeToGemini":                      true,
 	"TransformClaudeToGeminiWithOptions":           true,
+	"applyChatCompletionsAnthropicAutoCache":       true,
+	"forwardClaudeBodyAsOpenAI":                    true,
+	"normalizeResponsesInputToItems":               true,
+	"convertClaudeMessagesToGeminiRequest":         true,
 	"convertClaudeMessagesToGeminiGenerateContent": true,
 	"filterEmptyPartsFromGeminiRequest":            true,
 	"ensureGeminiFunctionCallThoughtSignatures":    true,
@@ -61,9 +65,10 @@ var noChargeAllowed = map[string]string{
 // the top-up to their callers. They pass the duty on like a helper without
 // a *gin.Context, so each caller is checked instead.
 var chargedByCallers = map[string]string{
-	"AntigravityGatewayService.forwardAntigravityCompat":             "ForwardAsChatCompletions / ForwardAsResponses charge first",
-	"AntigravityGatewayService.prepareAntigravityCompatCall":         "ForwardAsChatCompletions / ForwardAsResponses charge first",
-	"GeminiMessagesCompatService.forwardClaudeBodyAsChatCompletions": "ForwardAsChatCompletions / ForwardAsResponses charge first",
+	"AntigravityGatewayService.forwardAntigravityCompat":                "ForwardAsChatCompletions / ForwardAsResponses charge first",
+	"AntigravityGatewayService.prepareAntigravityCompatCall":            "ForwardAsChatCompletions / ForwardAsResponses charge first",
+	"GeminiMessagesCompatService.resolveGeminiResponsesPreviousHistory": "ForwardAsResponses charges before normalizing current input",
+	"GeminiMessagesCompatService.forwardClaudeBodyAsOpenAI":             "ForwardAsChatCompletions / ForwardAsResponses charge first",
 }
 
 // chargeExempt: entry points that convert a body the gateway builds itself,

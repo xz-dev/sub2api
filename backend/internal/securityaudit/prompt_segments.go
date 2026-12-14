@@ -84,16 +84,20 @@ func (s *promptSegments) addNonBlank(v jsonRaw, kind uint8) {
 }
 
 // keep stores a trimmed text (a view: it is copied into the arena).
+// Verified inline image payloads are replaced by their placeholder as the
+// text is measured and copied (#9218); verification streams the base64 and
+// the sanitizer writes into the arena, so neither the payload nor a joined
+// prompt is materialized again.
 func (s *promptSegments) keep(text string, kind uint8) {
 	if text == "" {
 		return
 	}
 	if !s.fill {
 		s.count++
-		s.size += len(text)
+		s.size += sanitizedPromptAuditTextLen(text)
 		return
 	}
-	s.arena = append(s.arena, text...)
+	s.arena = appendSanitizedPromptAuditText(s.arena, text)
 	s.ends = append(s.ends, uint32(len(s.arena)))
 	s.kinds = append(s.kinds, kind)
 }

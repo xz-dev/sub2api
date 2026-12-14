@@ -744,6 +744,8 @@ var rawDecisiveAccountReads = map[string]rawAccountFlag{
 	"IsOpenAIPassthroughEnabled": {func(a *Account) bool { return !a.IsOpenAIPassthroughEnabled() }, "false: extra openai_passthrough / openai_oauth_passthrough; the passthrough normalizers decode (rr6)"},
 	"routesByModel":              {func(a *Account) bool { return !a.routesByModel() }, "false: model protocol_rules may convert"},
 	"RoutesProtocolByInbound":    {func(a *Account) bool { return !a.RoutesProtocolByInbound() }, "false: CN providers may convert"},
+	"IsOllamaCloud":              {func(a *Account) bool { return !a.IsOllamaCloud() }, "false: Ollama Cloud may route Responses to Chat Completions"},
+	"IsMultiProtocolAPIKey":      {func(a *Account) bool { return !a.IsMultiProtocolAPIKey() }, "false: multi-protocol accounts require a provider Responses base URL"},
 	"GetAPIProtocol":             {rawAnyValue, "any: read only under RoutesProtocolByInbound or SupportsNativeCNResponses"},
 	"IsAdaptiveAPIProtocol":      {func(a *Account) bool { return !a.IsAdaptiveAPIProtocol() }, "false"},
 	"SupportsNativeCNResponses":  {func(a *Account) bool { return !a.SupportsNativeCNResponses() }, "false"},

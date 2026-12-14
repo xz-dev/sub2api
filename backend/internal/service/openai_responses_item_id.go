@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -235,9 +237,28 @@ func shouldStripOpenAIResponsesNonPairCallID(itemType string) bool {
 	}
 }
 
+var (
+	openAIResponsesIDFieldBytes     = []byte(`"id"`)
+	openAIResponsesCallIDFieldBytes = []byte(`"call_id"`)
+)
+
 func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
+	if !bytes.Contains(body, openAIResponsesIDFieldBytes) && !bytes.Contains(body, openAIResponsesCallIDFieldBytes) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
 	input := firstRawJSONMember(parseRawJSONView(body), "input")
 	if !input.IsArray() {
+		return body, false, nil
+	}
+	return sanitizeOpenAIResponsesInputItemIDsWithInput(body, input)
+}
+
+func sanitizeOpenAIResponsesInputItemIDsWithInput(body []byte, input gjson.Result) ([]byte, bool, error) {
+	if !input.IsArray() {
+		return body, false, nil
+	}
+	inputBytes := unsafe.Slice(unsafe.StringData(input.Raw), len(input.Raw))
+	if !bytes.Contains(inputBytes, openAIResponsesIDFieldBytes) && !bytes.Contains(inputBytes, openAIResponsesCallIDFieldBytes) && !JSONMayEscapePlainASCII(inputBytes) {
 		return body, false, nil
 	}
 
@@ -250,11 +271,32 @@ func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
 	parse := func(item gjson.Result) inputItem {
 		parsed := inputItem{raw: item.Raw}
 		if item.IsObject() {
-			// In place: no copy of an escaped id or call_id (rr11).
-			id := firstRawJSONMember(item, "id")
-			trimmedItemType := strings.TrimSpace(rawItemString(item, "type"))
-			parsed.stripCallID = firstRawJSONMember(item, "call_id").Exists() && shouldStripOpenAIResponsesNonPairCallID(trimmedItemType)
-			if id.Type == gjson.String {
+			// One raw member walk, first member of each name as gjson selects it:
+			// no copy of an escaped id, call_id or type (rr11).
+			var itemType, id gjson.Result
+			var seenType, seenID, seenCallID bool
+			forEachRawJSONMember(item, func(k, v gjson.Result) bool {
+				switch k.Str {
+				case "type":
+					if !seenType {
+						itemType = v
+						seenType = true
+					}
+				case "id":
+					if !seenID {
+						id = v
+						seenID = true
+					}
+				case "call_id":
+					if !seenCallID {
+						seenCallID = true
+					}
+				}
+				return !seenType || !seenID || !seenCallID
+			})
+			trimmedItemType := strings.TrimSpace(rawJSONMemberString(itemType))
+			parsed.stripCallID = seenCallID && shouldStripOpenAIResponsesNonPairCallID(trimmedItemType)
+			if seenID && id.Type == gjson.String {
 				parsed.stripID = shouldStripOpenAIResponsesInputItemIDRaw(trimmedItemType, id)
 			}
 		}

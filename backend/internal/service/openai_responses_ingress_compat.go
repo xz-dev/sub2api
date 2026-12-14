@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,6 +9,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
+)
+
+var (
+	openAILegacyMessagesFieldBytes = []byte(`"messages"`)
+	openAILegacyPromptFieldBytes   = []byte(`"prompt"`)
+	openAILegacyCommandsFieldBytes = []byte(`"commands"`)
 )
 
 // normalizeOpenAIResponsesLegacyIngress accepts the Chat Completions-shaped
@@ -19,6 +26,37 @@ import (
 // called first.
 func normalizeOpenAIResponsesLegacyIngress(body []byte, chargeConversion func() error) ([]byte, bool, error) {
 	return normalizeOpenAIResponsesLegacyIngressWithConfig(nil, body, chargeConversion)
+}
+
+func normalizeOpenAIResponsesLegacyIngressValidated(cfg *config.Config, body []byte, validated bool, chargeConversion func() error) ([]byte, bool, error) {
+	if len(body) == 0 {
+		return body, false, nil
+	}
+	if validated {
+		trimmed := bytes.TrimLeft(body, " \t\r\n")
+		if len(trimmed) > 0 && trimmed[0] == '{' &&
+			!bytes.Contains(body, openAILegacyMessagesFieldBytes) &&
+			!bytes.Contains(body, openAILegacyPromptFieldBytes) &&
+			!bytes.Contains(body, openAILegacyCommandsFieldBytes) &&
+			!JSONMayEscapePlainASCII(body) {
+			return body, false, nil
+		}
+		view := parseRawJSONView(body)
+		if view.IsObject() {
+			hasLegacyField := false
+			forEachRawJSONMember(view, func(key, _ gjson.Result) bool { // names only: nothing unescaped (rr10)
+				switch key.Str {
+				case "messages", "prompt", "commands":
+					hasLegacyField = true
+				}
+				return !hasLegacyField
+			})
+			if !hasLegacyField {
+				return body, false, nil
+			}
+		}
+	}
+	return normalizeOpenAIResponsesLegacyIngressWithConfig(cfg, body, chargeConversion)
 }
 
 func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []byte, chargeConversion func() error) ([]byte, bool, error) {

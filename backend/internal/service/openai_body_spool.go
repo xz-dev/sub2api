@@ -79,14 +79,19 @@ func deriveOpenAISessionHashesForRequest(c *gin.Context, sessionID string) (stri
 // computed while the seed is written, so the seed, as large as the body
 // when it has raw: fields, is never held (rr10). ok=false: no seed.
 func hashOpenAIContentSessionSeed(c *gin.Context, body []byte) (currentHash, legacyHash string, ok bool) {
-	fields, ok := scanContentSessionSeedFields(body)
+	fields, _, ok := scanOpenAISessionRootFields(body)
 	if !ok {
 		return "", "", false
 	}
+	return hashOpenAIContentSessionSeedFromFields(c, fields, contentSessionSeedPrefix)
+}
+
+// hashOpenAIContentSessionSeedFromFields writes the content seed for already
+// scanned root fields directly into the current and legacy hashes.
+func hashOpenAIContentSessionSeedFromFields(c *gin.Context, fields openAISessionRootFields, prefix string) (currentHash, legacyHash string, ok bool) {
 	sp, _ := requestBodySpoolFromGin(c)
 	h := newSeedHashWriter(sp)
-	_, _ = h.WriteString(contentSessionSeedPrefix)
-	if !writeContentSessionSeed(h, &fields) {
+	if !writeOpenAIContentSessionSeedFromFields(h, fields, prefix) {
 		return "", "", false
 	}
 	currentHash, legacyHash = h.sums()

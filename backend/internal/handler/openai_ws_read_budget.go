@@ -77,6 +77,29 @@ func (b *openAIWSReadBudget) Cover(n, alloc int64) error {
 	return nil
 }
 
+// The first frame owns its read buffer. Transfer its full capacity, not just
+// its length: a pending audit can outlive the read, even across failover.
+func (b *openAIWSReadBudget) holdModerationBody(body []byte, firstFrame bool) (release func(), borrow bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	charge := b.charge
+	if firstFrame && charge != nil && charge.Bytes() >= int64(cap(body)) {
+		return charge.Detach(int64(cap(body))), true, nil
+	}
+	// A replay may be a different buffer or arrive after the read ended.
+	if charge == nil {
+		charge, err = b.meter.NewCharge()
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	n := int64(len(body))
+	if err := charge.Add(n); err != nil {
+		return nil, false, err
+	}
+	return charge.Detach(n), false, nil
+}
+
 func (b *openAIWSReadBudget) End() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
