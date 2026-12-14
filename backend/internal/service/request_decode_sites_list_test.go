@@ -248,6 +248,7 @@ var requestDecodeSites = map[string]string{
 	"service/openai_codex_models_service.go:adjustAPIKeyCodexModelsManifest":                                                   `not-request: upstream response bytes`,
 	"service/openai_codex_models_service.go:applySyncedAPIKeyCodexModelMetadata":                                               `route: not reachable from OpenAIGatewayHandler.Responses (VTA call graph); a route charged k_conv from the first byte, or not request bytes`,
 	"service/openai_codex_models_service.go:buildCodexModelsManifest":                                                          `not-request: upstream response bytes`,
+	"service/openai_codex_models_service.go:clearLegacyAstraTemplate":                                                          `not-request: model_messages and instructions_template from a Codex models manifest`,
 	"service/openai_codex_models_service.go:codexModelHidden":                                                                  `not-request: model metadata from a Codex manifest`,
 	"service/openai_codex_models_service.go:codexModelWithVisibility":                                                          `route: not reachable from OpenAIGatewayHandler.Responses (VTA call graph); a route charged k_conv from the first byte, or not request bytes`,
 	"service/openai_codex_models_service.go:completeAPIKeyCodexModelsManifestMetadata":                                         `not-request: upstream response bytes`,
