@@ -733,6 +733,9 @@ var rawDecisiveAccountReads = map[string]rawAccountFlag{
 	"Type":                       {func(a *Account) bool { return a.Type == AccountTypeAPIKey }, "apikey"},
 	"IsOpenAI":                   {func(a *Account) bool { return a.IsOpenAI() }, "true (platform openai)"},
 	"IsOpenAIApiKey":             {func(a *Account) bool { return a.IsOpenAIApiKey() }, "true"},
+	"IsOpenAIOAuth":              {func(a *Account) bool { return !a.IsOpenAIOAuth() }, "false: OAuth prompt cache key injection modifies the decoded request"},
+	"GetModelMapping":            {rawAnyValue, "any: global compact fallback checks mappings only on non-OpenAI accounts"},
+	"IsModelSupported":           {rawAnyValue, "any: global compact fallback checks support only on non-OpenAI accounts"},
 	"IsOpenAIOAuthLike":          {func(a *Account) bool { return !a.IsOpenAIOAuthLike() }, "false: the Codex OAuth transform decodes"},
 	"UsesOpenAICodexProtocol":    {func(a *Account) bool { return !a.UsesOpenAICodexProtocol() }, "false"},
 	"IsOAuth":                    {func(a *Account) bool { return !a.IsOAuth() }, "false"},
@@ -770,6 +773,8 @@ var rawDecisiveAccountReads = map[string]rawAccountFlag{
 // rawInertAccountReads: body-path account reads that never change how the
 // body is decoded, converted, rewritten or routed.
 var rawInertAccountReads = map[string]string{
+	"IsTempUnschedulableEnabled":       "account cooldown after an in-band failure",
+	"ShouldHandleErrorCode":            "status filter for post-failure cooldown",
 	"ID":                               "logs, keys, usage",
 	"Name":                             "logs",
 	"Proxy":                            "transport",

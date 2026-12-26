@@ -31,6 +31,8 @@ var requestConverters = map[string]bool{
 	"applyChatCompletionsAnthropicAutoCache":       true,
 	"forwardClaudeBodyAsOpenAI":                    true,
 	"normalizeResponsesInputToItems":               true,
+	"buildGeminiGenerateContent":                   true,
+	"prepareOpenAIVideoTurnPayload":                true,
 	"convertClaudeMessagesToGeminiRequest":         true,
 	"convertClaudeMessagesToGeminiGenerateContent": true,
 	"filterEmptyPartsFromGeminiRequest":            true,
