@@ -138,6 +138,10 @@ func (s *OpenAIGatewayService) writeOpenAIUpstreamPolicyRejectionIfRecognized(
 	if !ok {
 		return nil
 	}
+	// Preserve audit evidence even when the request-scoped response returns before failover.
+	if !isClaudeSafeguardForAccount(account, statusCode, body) {
+		MarkOpenAIUpstreamSafetyEvent(c, statusCode, body, "")
+	}
 	setOpsUpstreamError(c, statusCode, OpenAIUpstreamPolicyMessage, truncateString(string(body), 2048))
 	writeOpenAIUpstreamPolicyRejection(c, policyErr, chatCompletions)
 	return policyErr
