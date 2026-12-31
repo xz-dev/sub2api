@@ -26,7 +26,9 @@ func TestMediaWitness(t *testing.T) {
 	var p [1]byte
 	for {
 		n, err := r.Read(p[:])
-		single.Write(p[:n])
+		written, writeErr := single.Write(p[:n])
+		require.NoError(t, writeErr)
+		require.Equal(t, n, written)
 		if err == io.EOF {
 			break
 		}
