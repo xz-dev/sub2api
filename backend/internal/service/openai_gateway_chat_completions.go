@@ -310,7 +310,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	responsesLite := account.IsOpenAI() && c != nil && c.Request != nil && isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader))
 	if responsesLite {
-		liteBody, changed, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(responsesBody, account)
+		liteBody, changed, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(responsesBody, account, RequestConversionCharger(c))
 		if liteErr != nil {
 			param := "tools"
 			var validationErr *openAIResponsesLiteValidationError
