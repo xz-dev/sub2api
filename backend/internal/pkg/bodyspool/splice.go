@@ -3,6 +3,7 @@ package bodyspool
 import (
 	"bytes"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -36,6 +37,31 @@ func (s *Spool) Reader(skel []byte) (io.Reader, int64, error) {
 // Contains reports whether text holds a marker of this spool.
 func (s *Spool) Contains(text string) bool {
 	return s != nil && strings.Contains(text, string(s.tag))
+}
+
+// CanonicalIdentitySize accepts only a decoded inline prefix and one terminal
+// marker from this spool. Canonical blob bytes need no JSON transcoding.
+func (s *Spool) CanonicalIdentitySize(text string) (int64, error) {
+	prefix, marker, ok := strings.Cut(text, "\x00")
+	if !ok || len(prefix) != DefaultKeepPrefix || !strings.HasPrefix(prefix, "data:") || s.Contains(prefix) {
+		return 0, ErrMarkerUnresolved
+	}
+	// walk accepts at most ten index digits and emits an empty trailing run.
+	if len(marker) > len(s.tag)+10+1 {
+		return 0, ErrMarkerUnresolved
+	}
+	var n int64
+	err := s.walk([]byte(text[len(prefix):]), true, func(lit []byte, b *blob) {
+		if len(lit) != 0 || (b != nil && n != 0) {
+			n = -1
+		} else if b != nil {
+			n = b.end - b.off
+		}
+	})
+	if err != nil || n <= 0 || n > int64(math.MaxInt-len(prefix)) {
+		return 0, ErrMarkerUnresolved
+	}
+	return int64(len(prefix)) + n, nil
 }
 
 // WriteExpanded writes text to w with every marker, escaped (\u0000…) or

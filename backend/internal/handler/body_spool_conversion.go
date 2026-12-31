@@ -153,6 +153,36 @@ func conversionLimit(cfg config.GatewayBodySpoolConfig, memoryMax int64, covered
 func setConversionCharge(c *gin.Context, rt *bodySpoolRuntime, st *bodySpoolState, k float64, inline int64) {
 	done := false
 	var result error
+	refuse := func(r *capacityRefusal) error {
+		writeCapacityRefusal(c, r)
+		result = service.ErrRequestConversionRefused
+		return result
+	}
+	if st.spool != nil {
+		converted := inline
+		service.SetRequestIdentityCharge(c, func(n int64) error {
+			if result != nil {
+				return result
+			}
+			if !done || st.released {
+				return bodyspool.ErrMarkerUnresolved
+			}
+			limit := conversionLimit(rt.cfg, st.charge.Limit(), st.covered, st.lease != nil, st.kConv)
+			if n < 0 || n > limit-converted {
+				return refuse(tooLarge(limit, "converted request including identity fields exceeds %d bytes", limit))
+			}
+			// Split discoveries must cost exactly the same as one combined decode.
+			next := converted + n
+			delta := chargeBytes(st.kConv, roundUpGranule(next)) - chargeBytes(st.kConv, roundUpGranule(converted))
+			if delta > 0 {
+				if err := st.charge.Add(delta); err != nil {
+					return refuse(refusalFor(err, 0))
+				}
+			}
+			converted = next
+			return nil
+		})
+	}
 	c.Set(service.RequestConversionChargeKey, func() error {
 		if done {
 			return result
@@ -160,11 +190,6 @@ func setConversionCharge(c *gin.Context, rt *bodySpoolRuntime, st *bodySpoolStat
 		done = true
 		if st.released {
 			return nil
-		}
-		refuse := func(r *capacityRefusal) error {
-			writeCapacityRefusal(c, r)
-			result = service.ErrRequestConversionRefused
-			return result
 		}
 		limit := conversionLimit(rt.cfg, st.charge.Limit(), st.covered, st.lease != nil, st.kConv)
 		if inline > limit {

@@ -238,7 +238,7 @@ var requestDecodeSites = map[string]string{
 	"service/openai_alpha_search.go:parseOpenAIResponsesSSEForAlphaSearch":                                                     `route: not reachable from OpenAIGatewayHandler.Responses (VTA call graph); a route charged k_conv from the first byte, or not request bytes`,
 	"service/openai_alpha_search.go:sanitizeOpenAIAlphaSearchBody":                                                             `route: not reachable from OpenAIGatewayHandler.Responses (VTA call graph); a route charged k_conv from the first byte, or not request bytes`,
 	"service/openai_chat_roles.go:normalizeStrictChatDeveloperRoles":                                                           `route: not reachable from OpenAIGatewayHandler.Responses (VTA call graph); a route charged k_conv from the first byte, or not request bytes`,
-	"service/openai_codex_account_identity.go:applyCodexAccountIdentityClientMetadataRaw":                                      `gated account:IsOpenAIOAuthLike: Codex OAuth path`,
+	"service/openai_codex_account_identity.go:applyCodexAccountIdentityClientMetadataRawForRequest":                            `gated account:IsOpenAIOAuthLike: Codex OAuth path`,
 	"service/openai_codex_account_identity.go:applyCodexAccountIdentityEmbeddedMetadata":                                       `gated account:IsOpenAIOAuthLike: Codex OAuth path`,
 	"service/openai_codex_account_identity.go:applyCodexAccountIdentityHeaders":                                                `gated account:IsOpenAIOAuthLike: Codex OAuth path`,
 	"service/openai_codex_fingerprint.go:applyCodexFingerprintClientMetadataRaw":                                               `gated account:IsOpenAIPassthroughEnabled: passthrough path`,

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"unicode"
@@ -49,6 +50,100 @@ func requestBodySpoolFromGin(c *gin.Context) (*bodyspool.Spool, string) {
 		return nil, ""
 	}
 	return requestBodySpoolFromContext(c.Request.Context())
+}
+
+const requestIdentityChargeKey = "large_request_identity_charge"
+
+type requestIdentityCharge struct {
+	reserve func(int64) error
+	fields  [2]identityField
+}
+
+type identityField struct {
+	marker, value string
+}
+
+// SetRequestIdentityCharge binds unscoped values to the request, never to an
+// account. Clearing it on release also drops cached values on failed attempts.
+func SetRequestIdentityCharge(c *gin.Context, reserve func(int64) error) {
+	if reserve == nil {
+		c.Set(requestIdentityChargeKey, nil)
+		return
+	}
+	c.Set(requestIdentityChargeKey, &requestIdentityCharge{reserve: reserve})
+}
+
+func restoreCodexIdentity(c *gin.Context, decoded map[string]any) error {
+	meta, _ := decoded["client_metadata"].(map[string]any)
+	prompt, _ := decoded["prompt_cache_key"].(string)
+	session, _ := meta["session_id"].(string)
+	key, id, err := resolveCodexIdentity(c, prompt, session)
+	if err != nil {
+		return err
+	}
+	if key != prompt {
+		decoded["prompt_cache_key"] = key
+	}
+	if id != session {
+		meta["session_id"] = id
+	}
+	return nil
+}
+
+func resolveCodexIdentity(c *gin.Context, prompt, session string) (string, string, error) {
+	sp, _ := requestBodySpoolFromGin(c)
+	if !sp.Contains(prompt) && !sp.Contains(session) {
+		return prompt, session, nil
+	}
+	if err := ChargeRequestConversion(c); err != nil {
+		return "", "", err
+	}
+	v, _ := c.Get(requestIdentityChargeKey)
+	budget, _ := v.(*requestIdentityCharge)
+	if budget == nil {
+		return "", "", bodyspool.ErrMarkerUnresolved
+	}
+	// A failover may need just the prompt, then both fields (or vice versa).
+	// Reserve all new bytes before either read; omission never evicts a slot.
+	values := [2]string{prompt, session}
+	var sizes [2]int64
+	var extra int64
+	for i, text := range values {
+		if !sp.Contains(text) {
+			continue
+		}
+		if f := budget.fields[i]; f.marker == text {
+			values[i] = f.value
+			continue
+		}
+		n, err := sp.CanonicalIdentitySize(text)
+		if err != nil || n > math.MaxInt64-extra {
+			return "", "", bodyspool.ErrMarkerUnresolved
+		}
+		sizes[i] = n
+		extra += n
+	}
+	if extra > 0 {
+		if err := budget.reserve(extra); err != nil {
+			return "", "", err
+		}
+	}
+	for i, n := range sizes {
+		if n == 0 {
+			continue
+		}
+		var out strings.Builder
+		out.Grow(int(n))
+		if err := sp.WriteExpanded(&out, values[i]); err != nil {
+			return "", "", err
+		}
+		if int64(out.Len()) != n {
+			return "", "", bodyspool.ErrMarkerUnresolved
+		}
+		budget.fields[i] = identityField{marker: values[i], value: out.String()}
+		values[i] = out.String()
+	}
+	return values[0], values[1], nil
 }
 
 // RequestBodyLogicalSize is the size of body with its blobs spliced back.

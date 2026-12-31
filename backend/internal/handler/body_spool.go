@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -124,6 +125,7 @@ func releaseRequestBodySpool(c *gin.Context) {
 	st.released = true
 	clearPendingAccountModeration(c)
 	if st.spool != nil {
+		service.SetRequestIdentityCharge(c, nil)
 		_ = st.spool.Close()
 	}
 	if st.file != nil {
@@ -194,14 +196,44 @@ type capacityRefusal struct {
 	limitBytes int64
 }
 
+func capacityRefusalOnResponsesStream(c *gin.Context) bool {
+	if !inboundIsResponses(c) {
+		return false
+	}
+	// Stop the compact heartbeat before checking whether it committed the headers.
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+		return true
+	}
+	if !c.Writer.Written() {
+		return false
+	}
+	mediaType, _, _ := mime.ParseMediaType(c.Writer.Header().Get("Content-Type"))
+	return mediaType == "text/event-stream"
+}
+
 func writeCapacityRefusal(c *gin.Context, r *capacityRefusal) {
 	typ := "server_error"
 	if r.status < http.StatusInternalServerError {
 		typ = "invalid_request_error"
 	}
+	includeLimit := r.limitBytes > 0 || r.status == http.StatusRequestEntityTooLarge
+	if capacityRefusalOnResponsesStream(c) {
+		c.Abort()
+		if service.IsResponseCommitted(c) {
+			return
+		}
+		service.MarkResponseCommitted(c)
+		service.MarkOpsStreamError(c, typ, r.message, r.status)
+		failure := responsesFailedError{Code: r.code, Message: r.message, Hop: bodySpoolHop}
+		if includeLimit {
+			failure.LimitBytes = &r.limitBytes
+		}
+		writeResponsesFailedEvent(c, failure)
+		return
+	}
 	service.MarkResponseCommitted(c)
 	body := gin.H{"type": typ, "code": r.code, "hop": bodySpoolHop, "message": r.message}
-	if r.limitBytes > 0 || r.status == http.StatusRequestEntityTooLarge {
+	if includeLimit {
 		body["limit_bytes"] = r.limitBytes
 	}
 	c.AbortWithStatusJSON(r.status, gin.H{"error": body})

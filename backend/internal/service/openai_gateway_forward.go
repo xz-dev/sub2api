@@ -661,6 +661,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
+		// Both the raw-patch fallback and direct decode converge here, before
+		// OAuth transformation and account-specific identity projection.
+		if err := restoreCodexIdentity(c, decoded); err != nil {
+			return nil, err
+		}
 		// Responses OAuth 与 Chat 兼容入口保持一致：纯文本 system 可以无损提升后删除，
 		// JSON object 模式仍需在 input 中保留 JSON 指令供上游兼容校验。
 		omitPromotedSystemMessages := !strings.EqualFold(requestView.TextFormatType, "json_object")
@@ -707,6 +712,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		if currentClientPromptCacheKey, ok := decoded["prompt_cache_key"].(string); ok {
 			clientPromptCacheKey = currentClientPromptCacheKey
+		} else if sp, _ := requestBodySpoolFromGin(c); sp.Contains(clientPromptCacheKey) {
+			// The compatibility transform can remove the key before header fallback.
+			clientPromptCacheKey, _, decodeErr = resolveCodexIdentity(c, clientPromptCacheKey, "")
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
 		}
 		// Account namespace is orthogonal to fingerprint convergence: preserve
 		// each client's identity cardinality, but never reuse it across OAuth

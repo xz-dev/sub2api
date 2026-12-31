@@ -216,6 +216,10 @@ func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, acco
 // subobjects with gjson/sjson. The passthrough hot path never unmarshals the
 // potentially multi-megabyte request body.
 func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, apiKeyID int64, clientSessionID string) ([]byte, bool, error) {
+	return applyCodexAccountIdentityClientMetadataRawForRequest(nil, body, account, apiKeyID, clientSessionID)
+}
+
+func applyCodexAccountIdentityClientMetadataRawForRequest(c *gin.Context, body []byte, account *Account, apiKeyID int64, clientSessionID string) ([]byte, bool, error) {
 	if len(body) == 0 || codexAccountIdentityNamespace(account) == "" {
 		return body, false, nil
 	}
@@ -226,13 +230,25 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 
 	next := body
 	changed := false
-	originalBodySessionID := ""
+	var clientMetadata map[string]any
 	if cm := gjson.GetBytes(body, "client_metadata"); cm.IsObject() {
-		clientMetadata := map[string]any{}
 		if err := json.Unmarshal([]byte(cm.Raw), &clientMetadata); err != nil {
 			return body, false, fmt.Errorf("decode client_metadata for account identity: %w", err)
 		}
-		originalBodySessionID, _ = clientMetadata["session_id"].(string)
+	}
+	originalBodySessionID, _ := clientMetadata["session_id"].(string)
+	var rawPrompt string
+	if key := gjson.GetBytes(body, "prompt_cache_key"); key.Type == gjson.String {
+		rawPrompt = key.String()
+	}
+	rawPrompt, session, err := resolveCodexIdentity(c, rawPrompt, originalBodySessionID)
+	if err != nil {
+		return body, false, err
+	}
+	if session != originalBodySessionID {
+		clientMetadata["session_id"] = session
+	}
+	if clientMetadata != nil {
 		metadataChanged := applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID)
 		if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID) {
 			metadataChanged = true
@@ -250,9 +266,8 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 			changed = true
 		}
 	}
-	if promptCacheKey := gjson.GetBytes(body, "prompt_cache_key"); promptCacheKey.Type == gjson.String && strings.TrimSpace(promptCacheKey.String()) != "" {
-		raw := promptCacheKey.String()
-		kind := codexPromptCacheKeyKind(raw, originalBodySessionID, clientSessionID)
+	if raw := rawPrompt; strings.TrimSpace(raw) != "" {
+		kind := codexPromptCacheKeyKind(raw, session, clientSessionID)
 		scoped := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
 		if scoped != raw {
 			rewritten, err := sjson.SetBytes(next, "prompt_cache_key", scoped)

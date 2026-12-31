@@ -1,0 +1,34 @@
+name: Gateway live218 candidate
+on:
+  push:
+    branches: [candidate/live218-5c5204fa]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Verify six regressions
+        working-directory: backend
+        shell: bash
+        run: |
+          names='TestBodySpoolConversionRefusalAfterQueuePing|TestBodySpoolCapacityRefusalWireScope|TestBodySpoolCapacityRefusalAfterCompactHeartbeat|TestCanonicalIdentityAccountReuse|TestCanonicalIdentityFallbackAndPassthrough|TestRequestDecodeSitesAreClassified'
+          go test -mod=readonly -p 2 -tags unit -vet=off -count=1 -timeout=120s -ldflags='-s -w' -json -run "^($names)$" ./internal/handler ./internal/service | tee "$RUNNER_TEMP/results.jsonl" | jq -r 'select(.Action=="output") | .Output' 
+          jq -se --arg names "$names" '([.[] | select(.Action=="pass" and .Test!=null) | .Test | select(contains("/")|not)]|sort)==($names|split("|")|sort)' "$RUNNER_TEMP/results.jsonl"
+      - name: Build candidate
+        run: docker build --build-arg GOPROXY=https://proxy.golang.org,direct --build-arg GOSUMDB=sum.golang.org --build-arg COMMIT="$GITHUB_SHA" --label org.opencontainers.image.revision="$GITHUB_SHA" -t "ghcr.io/xz-dev/sub2api:live218-$GITHUB_SHA" .
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker push "ghcr.io/xz-dev/sub2api:live218-$GITHUB_SHA"
