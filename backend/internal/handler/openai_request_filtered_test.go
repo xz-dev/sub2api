@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -112,9 +113,13 @@ func TestResponsesRequestFiltered(t *testing.T) {
 			}
 			h, repo := newRequestFilteredHandler(t, accounts, upstream, fixture)
 			if tc.name == "passthrough rule" {
-				rule := newBodyLimitPassthroughRule(422, "mapped")
-				rule.ErrorCodes = []int{400}
-				h.errorPassthroughService = newBodyLimitPassthroughHandler(t, rule).errorPassthroughService
+				code, message := 422, "mapped"
+				rule := &model.ErrorPassthroughRule{
+					ID: 1, Enabled: true, Priority: 1, ErrorCodes: []int{400},
+					MatchMode: model.MatchModeAny, Platforms: []string{model.PlatformOpenAI},
+					ResponseCode: &code, CustomMessage: &message,
+				}
+				h.errorPassthroughService = service.NewErrorPassthroughService(&staticErrorPassthroughRepo{rules: []*model.ErrorPassthroughRule{rule}}, nil)
 			}
 			h.cfg.SimpleMode.GroupIsolation = tc.name != "shared pool"
 			if tc.name == "default off" {

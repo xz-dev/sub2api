@@ -18,6 +18,7 @@ import (
 // Gemini native and Antigravity Gemini paths (review rr5), and the handler's
 // Codex bootstrap scan.
 var requestConverters = map[string]bool{
+	"buildOpenAISelfContainedRetryBody":            true,
 	"ResponsesToChatCompletionsRequest":            true,
 	"ResponsesToChatCompletionsRequestWithOptions": true,
 	"ResponsesToAnthropicRequest":                  true,
