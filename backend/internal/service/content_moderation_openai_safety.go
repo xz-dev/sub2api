@@ -480,6 +480,11 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 		strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()),
 		strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String()),
 	)
+	// A provider-level account error is authoritative over a nested policy
+	// label. Keep structured model refusals and cyber policy handling above.
+	if statusCode == http.StatusForbidden && isOpenAIUpstreamAccessStateCode(gjson.GetBytes(payload, "code").String()) {
+		return false, "", "", "", ""
+	}
 	rawCode := firstNonEmpty(
 		strings.TrimSpace(gjson.GetBytes(payload, "error.code").String()),
 		strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()),

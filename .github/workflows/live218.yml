@@ -21,7 +21,7 @@ jobs:
         working-directory: backend
         shell: bash
         run: |
-          names='TestBodySpoolConversionRefusalAfterQueuePing|TestBodySpoolCapacityRefusalWireScope|TestBodySpoolCapacityRefusalAfterCompactHeartbeat|TestCanonicalIdentityAccountReuse|TestCanonicalIdentityFallbackAndPassthrough|TestRequestConvertersChargeFirst|TestResponsesRequestFiltered|TestRequestDecodeSitesAreClassified|TestBuildOpenAISelfContainedRetryBody|TestOpenAIForward_AccountBoundHistoryRetriesOnceSelfContained'
+          names='TestBodySpoolConversionRefusalAfterQueuePing|TestBodySpoolCapacityRefusalWireScope|TestBodySpoolCapacityRefusalAfterCompactHeartbeat|TestCanonicalIdentityAccountReuse|TestCanonicalIdentityFallbackAndPassthrough|TestOpenAIPolicyClassifierLeavesNonPolicy403Unchanged|TestClassifyOpenAIUpstreamPolicyError|TestDetectOpenAIUpstreamSafetyRefusal_OrdinaryModels|TestDetectOpenAIUpstreamSafetyRefusal_StructuredModelRefusals|TestRequestConvertersChargeFirst|TestResponsesRequestFiltered|TestRequestDecodeSitesAreClassified|TestBuildOpenAISelfContainedRetryBody|TestOpenAIForward_AccountBoundHistoryRetriesOnceSelfContained'
           go test -mod=readonly -p 2 -tags unit -vet=off -count=1 -timeout=120s -ldflags='-s -w' -json -run "^($names)$" ./internal/handler ./internal/service | tee "$RUNNER_TEMP/results.jsonl" | jq -r 'select(.Action=="output" or .Action=="build-output") | .Output'
           jq -se --arg names "$names" '([.[] | select(.Action=="pass" and .Test!=null) | .Test | select(contains("/")|not)]|sort)==($names|split("|")|sort)' "$RUNNER_TEMP/results.jsonl"
       - name: Build candidate
