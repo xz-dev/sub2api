@@ -43,7 +43,10 @@ func (e *InlineLimitError) Error() string {
 	return fmt.Sprintf("bodyspool: inline bytes exceed the %d-byte inline-bytes limit", e.Limit)
 }
 
-type blob struct{ off, end int64 }
+type blob struct {
+	off, end int64
+	views    *viewSizes // nil for canonical bytes
+}
 
 // Spool is one request's spooled body: the raw body in an anonymous file
 // plus the blob ranges the skeleton's markers point at.
@@ -69,6 +72,8 @@ type frame struct {
 	obj       bool
 	key       []byte // last key of this object (nil when untracked)
 	parentKey []byte // key under which this container is a value
+	inputFile bool   // explicit type seen before file_data
+	direct    bool   // immediate parent is an object
 }
 
 // Tier-A allow-list for Sub2API Responses bodies (design D2). Any value that
@@ -92,8 +97,8 @@ const (
 )
 
 // Ingest streams r into file and returns the spool and the skeleton: every
-// canonical tier-A string of at least T bytes is replaced by KeepPrefix raw
-// bytes plus a marker. All other bytes stay inline and count against S.
+// eligible tier-A string of at least T bytes is replaced by a complete JSON
+// prefix plus a marker. All other bytes stay inline and count against S.
 // Scratch memory is the skeleton, T bytes of string and the read buffer.
 func Ingest(r io.Reader, file *File, opt Options) (*Spool, []byte, error) {
 	if opt.Threshold <= 0 {
@@ -133,10 +138,10 @@ type ingest struct {
 	deep      int // containers open beyond maxTrackedDepth
 	expectKey bool
 
-	inStr, esc, isKey, canon, tierAKey bool
-	mode                               int
-	str                                []byte
-	strStart, strLen, blobStart        int64
+	inStr, esc, isKey, canon, tierAKey, media bool
+	mode                                      int
+	str                                       []byte
+	strStart, strLen, blobStart               int64
 }
 
 func (in *ingest) run(r io.Reader) error {
@@ -189,17 +194,6 @@ func (in *ingest) byte(c byte, pos int64) error {
 		in.structural(c, pos)
 		return nil
 	}
-	if in.mode == strSpool {
-		if c == '"' {
-			return in.endBlob(pos, true)
-		}
-		if canonicalBlobByte(c) {
-			return nil
-		}
-		if err := in.demote(pos); err != nil { // not canonical: back inline
-			return err
-		}
-	}
 	closing := false
 	switch {
 	case in.esc:
@@ -210,9 +204,19 @@ func (in *ingest) byte(c byte, pos int64) error {
 		closing = true
 	}
 	if closing {
+		if in.mode == strSpool {
+			return in.endBlob(pos, true)
+		}
 		return in.endString()
 	}
 	in.canon = in.canon && canonicalBlobByte(c)
+	if in.mode == strSpool {
+		if in.canon || in.media {
+			return nil
+		}
+		in.mode = strInline
+		return in.copyRange(in.blobStart, pos+1)
+	}
 	in.strLen++
 	if in.mode == strInline {
 		return in.emit(c)
@@ -224,9 +228,9 @@ func (in *ingest) byte(c byte, pos int64) error {
 	if in.strLen < int64(in.opt.Threshold) {
 		return nil
 	}
-	// The string reached T: spool it if it is canonical tier A, else inline.
-	if !in.isKey && in.deep == 0 && in.canon && (in.tierAKey || bytes.HasPrefix(in.str, []byte("data:"))) {
-		keep := in.opt.KeepPrefix
+	// measureMedia extends this prefix if the cut falls inside a scalar.
+	if in.media || (!in.isKey && in.deep == 0 && in.canon && (in.tierAKey || bytes.HasPrefix(in.str, []byte("data:")))) {
+		keep := min(in.opt.KeepPrefix, len(in.str))
 		if err := in.emit(in.str[:keep]...); err != nil {
 			return err
 		}
@@ -257,7 +261,7 @@ func (in *ingest) structural(c byte, pos int64) {
 				parent = in.stack[n-1].parentKey
 			}
 		}
-		in.stack = append(in.stack, frame{obj: c == '{', parentKey: parent})
+		in.stack = append(in.stack, frame{obj: c == '{', parentKey: parent, direct: len(in.stack) > 0 && in.stack[len(in.stack)-1].obj})
 		in.expectKey = c == '{'
 	case '}', ']':
 		if in.deep > 0 {
@@ -280,6 +284,17 @@ func (in *ingest) structural(c byte, pos int64) {
 		in.inStr, in.esc, in.canon = true, false, true
 		in.isKey = top != nil && top.obj && in.expectKey
 		in.tierAKey = !in.isKey && top != nil && top.obj && tierAKey(top.key, top.parentKey)
+		in.media = false
+		if in.tierAKey {
+			switch string(top.key) {
+			case "image_url":
+				in.media = true
+			case "file_data":
+				in.media = top.inputFile
+			case "url", "data":
+				in.media = top.direct
+			}
+		}
 		in.mode, in.str, in.strLen, in.strStart = strPending, in.str[:0], 0, pos+1
 	}
 }
@@ -292,9 +307,14 @@ func (in *ingest) endString() error {
 			top := &in.stack[len(in.stack)-1]
 			if len(in.str) <= maxTrackedKeyBytes {
 				top.key = append(top.key[:0], in.str...)
+				if string(top.key) == "type" {
+					top.inputFile = false
+				}
 			} else {
 				top.key = nil
 			}
+		} else if n := len(in.stack); n > 0 && in.deep == 0 && string(in.stack[n-1].key) == "type" {
+			in.stack[n-1].inputFile = string(in.str) == "input_file"
 		}
 		if err := in.emit(in.str...); err != nil {
 			return err
@@ -309,8 +329,28 @@ func (in *ingest) endString() error {
 // endBlob records the blob ending at pos and writes its marker.
 func (in *ingest) endBlob(pos int64, closed bool) error {
 	in.inStr = false
-	in.sp.blobs = append(in.sp.blobs, blob{off: in.blobStart, end: pos})
-	if err := in.emit(in.sp.nonce.appendMarker(nil, len(in.sp.blobs)-1)...); err != nil {
+	b := blob{off: in.blobStart, end: pos}
+	if !in.canon {
+		if !closed {
+			return in.copyRange(in.blobStart, pos)
+		}
+		ok, err := in.measureMedia(&b)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return in.copyRange(in.blobStart, pos+1)
+		}
+		if err := in.copyRange(in.blobStart, b.off); err != nil {
+			return err
+		}
+	}
+	marker := in.sp.nonce.appendMarker(nil, len(in.sp.blobs), b.views != nil)
+	in.sp.blobs = append(in.sp.blobs, b)
+	if err := in.emit(marker...); err != nil {
+		return err
+	}
+	if err := in.copyRange(b.end, pos); err != nil {
 		return err
 	}
 	if closed {
@@ -319,11 +359,10 @@ func (in *ingest) endBlob(pos int64, closed bool) error {
 	return nil
 }
 
-// demote copies a spooled string's bytes [blobStart, pos) back into the
-// skeleton and continues it inline.
-func (in *ingest) demote(pos int64) error {
-	var buf [32 << 10]byte
-	for off := in.blobStart; off < pos; {
+// copyRange reuses the charged pending-string scratch for inline bytes.
+func (in *ingest) copyRange(off, pos int64) error {
+	buf := in.str[:cap(in.str)]
+	for off < pos {
 		n := int64(len(buf))
 		if rem := pos - off; rem < n {
 			n = rem
@@ -336,7 +375,6 @@ func (in *ingest) demote(pos int64) error {
 		}
 		off += n
 	}
-	in.mode, in.canon = strInline, false
 	return nil
 }
 

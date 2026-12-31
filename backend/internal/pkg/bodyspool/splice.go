@@ -18,20 +18,30 @@ import (
 func (s *Spool) Reader(skel []byte) (io.Reader, int64, error) {
 	var parts []io.Reader
 	var n int64
-	err := s.walk(skel, false, func(lit []byte, b *blob) {
+	err := s.walk(skel, false, func(lit []byte, b *blob, view mediaView) {
 		if len(lit) > 0 {
 			parts = append(parts, bytes.NewReader(lit))
 			n += int64(len(lit))
 		}
 		if b != nil {
-			parts = append(parts, s.file.Section(b.off, b.end-b.off))
-			n += b.end - b.off
+			r, size := s.section(b, view)
+			parts = append(parts, r)
+			n += size
 		}
 	})
 	if err != nil {
 		return nil, 0, err
 	}
 	return io.MultiReader(parts...), n, nil
+}
+
+func (s *Spool) section(b *blob, view mediaView) (io.Reader, int64) {
+	n := b.end - b.off
+	r := s.file.Section(b.off, n)
+	if view == original {
+		return r, n
+	}
+	return &mediaReader{src: r, view: view}, b.views[view]
 }
 
 // Contains reports whether text holds a marker of this spool.
@@ -47,12 +57,12 @@ func (s *Spool) CanonicalIdentitySize(text string) (int64, error) {
 		return 0, ErrMarkerUnresolved
 	}
 	// walk accepts at most ten index digits and emits an empty trailing run.
-	if len(marker) > len(s.tag)+10+1 {
+	if len(marker) > len(s.tag)+maxIndexDigits+1 {
 		return 0, ErrMarkerUnresolved
 	}
 	var n int64
-	err := s.walk([]byte(text[len(prefix):]), true, func(lit []byte, b *blob) {
-		if len(lit) != 0 || (b != nil && n != 0) {
+	err := s.walk([]byte(text[len(prefix):]), true, func(lit []byte, b *blob, _ mediaView) {
+		if len(lit) != 0 || (b != nil && (n != 0 || b.views != nil)) {
 			n = -1
 		} else if b != nil {
 			n = b.end - b.off
@@ -66,12 +76,12 @@ func (s *Spool) CanonicalIdentitySize(text string) (int64, error) {
 
 // WriteExpanded writes text to w with every marker, escaped (\u0000…) or
 // decoded (NUL…NUL, as in a Go string taken from the skeleton), replaced by
-// its blob. Blobs are canonical, so decoded and raw bytes are equal. Used to
+// its blob in the matching view. Used to
 // hash or measure content exactly as the legacy path saw it.
 func (s *Spool) WriteExpanded(w io.Writer, text string) error {
 	var werr error
 	// walk and io.Writer.Write only read the bytes: view text without a copy.
-	err := s.walk(unsafe.Slice(unsafe.StringData(text), len(text)), true, func(lit []byte, b *blob) {
+	err := s.walk(unsafe.Slice(unsafe.StringData(text), len(text)), true, func(lit []byte, b *blob, view mediaView) {
 		if werr != nil {
 			return
 		}
@@ -79,7 +89,8 @@ func (s *Spool) WriteExpanded(w io.Writer, text string) error {
 			_, werr = w.Write(lit)
 		}
 		if b != nil && werr == nil {
-			_, werr = io.Copy(w, s.file.Section(b.off, b.end-b.off))
+			r, _ := s.section(b, view)
+			_, werr = io.Copy(w, r)
 		}
 	})
 	if err != nil {
@@ -90,12 +101,12 @@ func (s *Spool) WriteExpanded(w io.Writer, text string) error {
 
 // walk splits src into literal runs and blobs. raw also accepts NUL-framed
 // markers.
-func (s *Spool) walk(src []byte, raw bool, emit func(lit []byte, b *blob)) error {
+func (s *Spool) walk(src []byte, raw bool, emit func(lit []byte, b *blob, view mediaView)) error {
 	i := 0
 	for {
 		j := bytes.Index(src[i:], s.tag)
 		if j < 0 {
-			emit(src[i:], nil)
+			emit(src[i:], nil, original)
 			return nil
 		}
 		j += i
@@ -110,14 +121,27 @@ func (s *Spool) walk(src []byte, raw bool, emit func(lit []byte, b *blob)) error
 		}
 		k := j + len(s.tag)
 		e := k
-		for e < len(src) && e-k < 10 && src[e] >= '0' && src[e] <= '9' {
+		for e < len(src) && e-k < maxIndexDigits && src[e] >= '0' && src[e] <= '9' {
 			e++
 		}
 		idx, err := strconv.Atoi(string(src[k:e]))
-		if err != nil || idx < 0 || idx >= len(s.blobs) || !bytes.HasPrefix(src[e:], []byte(close)) {
+		if err != nil || idx < 0 || idx >= len(s.blobs) {
 			return ErrMarkerUnresolved
 		}
-		emit(src[i:j-len(open)], &s.blobs[idx])
+		b := &s.blobs[idx]
+		view := original
+		if b.views != nil {
+			var size int
+			view, size, err = witness(src[e:], open == "\x00")
+			if err != nil {
+				return err
+			}
+			e += size
+		}
+		if !bytes.HasPrefix(src[e:], []byte(close)) {
+			return ErrMarkerUnresolved
+		}
+		emit(src[i:j-len(open)], b, view)
 		i = e + len(close)
 	}
 }
@@ -139,7 +163,7 @@ func oddBackslashes(b []byte) bool {
 // with the copy's exact length before the copy is allocated.
 func (s *Spool) Redact(skel []byte, reserve func(n int64) error) ([]byte, error) {
 	var n int64
-	err := s.walk(skel, false, func(lit []byte, b *blob) {
+	err := s.walk(skel, false, func(lit []byte, b *blob, _ mediaView) {
 		n += int64(len(lit))
 		if b != nil {
 			n += int64(len(appendPlaceholder(nil, b.end-b.off)))
@@ -154,7 +178,7 @@ func (s *Spool) Redact(skel []byte, reserve func(n int64) error) ([]byte, error)
 		}
 	}
 	out := make([]byte, 0, n)
-	_ = s.walk(skel, false, func(lit []byte, b *blob) {
+	_ = s.walk(skel, false, func(lit []byte, b *blob, _ mediaView) {
 		out = append(out, lit...)
 		if b != nil {
 			out = appendPlaceholder(out, b.end-b.off)

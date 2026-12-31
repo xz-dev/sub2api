@@ -25,9 +25,10 @@ import (
 //	\u0000 lrc <32 lowercase hex nonce> : <decimal blob index> \u0000
 //
 // (no spaces), written as JSON escapes so the skeleton stays valid JSON and
-// survives gjson/sjson edits and encoding/json decode+marshal unchanged
-// (encoding/json writes U+0000 back as \u0000). Decoded Go strings carry the
-// raw form, NUL tag idx NUL, which ExpandString also resolves.
+// survives gjson/sjson edits and encoding/json decode+marshal unchanged.
+// Noncanonical media include a view witness before the closing NUL so
+// individual occurrences can be replayed in the serializer's encoding.
+// Decoded Go strings carry raw NUL delimiters; WriteExpanded resolves both.
 //
 // The nonce is 128 random bits chosen per request before the scan. A body
 // that already contains the nonce text fails closed with ErrMarkerCollision.
@@ -74,10 +75,13 @@ func MayHoldMarker(jsonText string) bool {
 }
 
 // appendMarker appends the escaped marker for blob idx.
-func (n Nonce) appendMarker(dst []byte, idx int) []byte {
+func (n Nonce) appendMarker(dst []byte, idx int, media bool) []byte {
 	dst = append(dst, markerEsc...)
 	dst = append(dst, n.tag()...)
 	dst = appendDecimal(dst, idx)
+	if media {
+		dst = append(dst, rawWitness...)
+	}
 	return append(dst, markerEsc...)
 }
 
@@ -134,10 +138,8 @@ func (m *matcher) feed(c byte) bool {
 
 // canonicalBlobByte reports whether b is written identically by raw
 // gjson/sjson copies, Go encoding/json (which escapes < > & and controls) and
-// serde: printable ASCII except space, quote, backslash, < > &. Only strings
-// made of these bytes are externalized, so the splice output equals what
-// every serializer would write and needs no re-escaping (splice escaping
-// rule). Base64 and data: URLs are canonical; anything else stays inline.
+// serde: printable ASCII except space, quote, backslash, < > &. Such ranges
+// need no view witness or transcoding.
 func canonicalBlobByte(b byte) bool {
 	if b <= ' ' || b >= 0x7f {
 		return false

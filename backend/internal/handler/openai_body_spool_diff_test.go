@@ -59,6 +59,7 @@ func diffBodies() map[string][]byte {
 		"first_user_image": []byte(`{"model":"gpt-5.1","stream":false,"instructions":"be brief","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"what is this <b>&amp;</b>?"},{"type":"input_image","image_url":"data:image/png;base64,` + img + `"}]}]}`),
 		"file_and_url":     []byte(`{"model":"gpt-5.1","stream":false,"input":[{"role":"user","content":[{"type":"input_file","filename":"a.pdf","file_data":"data:application/pdf;base64,` + img + `"},{"type":"input_image","image_url":{"url":"data:image/jpeg;base64,` + img + `"}}]}],"metadata":{"k":"v"}}`),
 		"escaped_media":    []byte(`{"model":"gpt-5.1","stream":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Replace(img, "w0", `w\/0`, 3) + `"}]}]}`),
+		"unicode_media":    []byte(`{"model":"gpt-5.1","stream":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"` + img + `\"\\\/\b\f\n\r\t\u0000\ud83d\ude80<>&雪` + "\u2028" + `"}]}]}`),
 		"many_images":      largeResponsesImagesBody(3 << 20),
 	}
 }
