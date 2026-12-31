@@ -40,6 +40,10 @@ func isOpenAIDeterministicClientError(statusCode int) bool {
 // prompt that does not fit the model's context window, so clients can tell it
 // apart from other rejected requests (for example to compact and resend).
 func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, message string) {
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSERequestScopedFailureEvent(c, statusCode, "invalid_request_error", "context_length_exceeded", message)
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    "invalid_request_error",
@@ -50,9 +54,7 @@ func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, messa
 }
 
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
-	c.JSON(statusCode, gin.H{"error": openAIUpstreamErrorPayload(
-		body, upstreamMsg, openAIUpstreamClientErrorFallbackType, openAIUpstreamClientErrorFallbackMessage,
-	)})
+	writeOpenAIStructuredUpstreamError(c, statusCode, body, upstreamMsg, openAIUpstreamClientErrorFallbackType, openAIUpstreamClientErrorFallbackMessage, true)
 }
 
 // writeOpenAIPassthroughRuleBodyError 回写命中 passthrough_body=true 规则的上游错误。
@@ -62,26 +64,34 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 // 上游缺 type/message 时沿用规则路径原有的 upstream_error 与规则消息兜底。
 // upstreamMsg 约定同 writeOpenAIUpstreamClientError：调用方已脱敏。
 func writeOpenAIPassthroughRuleBodyError(c *gin.Context, statusCode int, body []byte, upstreamMsg, fallbackMsg string) {
-	c.JSON(statusCode, gin.H{"error": openAIUpstreamErrorPayload(body, upstreamMsg, "upstream_error", fallbackMsg)})
+	writeOpenAIStructuredUpstreamError(c, statusCode, body, upstreamMsg, "upstream_error", fallbackMsg, false)
 }
 
-func openAIUpstreamErrorPayload(body []byte, upstreamMsg, fallbackType, fallbackMsg string) gin.H {
-	errorPayload := gin.H{"type": fallbackType}
-	if errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String()); errType != "" {
-		errorPayload["type"] = errType
+func writeOpenAIStructuredUpstreamError(c *gin.Context, statusCode int, body []byte, upstreamMsg, fallbackType, fallbackMsg string, requestScoped bool) {
+	errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String())
+	if errType == "" {
+		errType = fallbackType
 	}
-	if code := strings.TrimSpace(extractUpstreamErrorCode(body)); code != "" {
+	code := strings.TrimSpace(extractUpstreamErrorCode(body))
+	message := strings.TrimSpace(upstreamMsg)
+	if message == "" {
+		message = fallbackMsg
+	}
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, errType, firstNonEmpty(code, errType), errType, message, requestScoped)
+		return
+	}
+	errorPayload := gin.H{
+		"type":    errType,
+		"message": message,
+	}
+	if code != "" {
 		errorPayload["code"] = code
 	}
 	if param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String()); param != "" {
 		errorPayload["param"] = param
 	}
-	message := strings.TrimSpace(upstreamMsg)
-	if message == "" {
-		message = fallbackMsg
-	}
-	errorPayload["message"] = message
-	return errorPayload
+	c.JSON(statusCode, gin.H{"error": errorPayload})
 }
 
 // WriteOpenAIUpstreamClientError preserves a structured deterministic upstream
